@@ -5,25 +5,32 @@ import { boundsOf, rectsIntersect, type Rect } from './bounds'
 import { handlesOf, hitHandle, resizePatch, type HandleId } from './handles'
 import { findObjectAt } from './hitTest'
 
+// A shape being moved, or resized when one of its handles was grabbed.
 interface Drag {
   id: string
+  handle: HandleId | null
   pointerStart: Point
-  shapeStart: Point
+  pointer: Point // where the pointer is now
+  // Empty until the first real move. Then: the change held in the board store, which makes
+  // its fields ours, and the values those fields had at that moment.
+  change: ObjectPatch | null
+  start: ObjectPatch
 }
 
-// A handle being dragged, with the shape as it was and the newest change so far.
-interface Resize {
-  original: DrawingObject
-  handle: HandleId
-  patch: ObjectPatch | null
-}
-
-// The values the shape had for the fields in the patch, for a rollback.
-function previousOf(original: DrawingObject, patch: ObjectPatch): ObjectPatch {
+// The values the shape has for the fields in the patch.
+function fieldsOf(shape: DrawingObject, patch: ObjectPatch): ObjectPatch {
   return Object.fromEntries(
-    Object.entries(original).filter(([key]) => key in patch),
+    Object.entries(shape).filter(([key]) => key in patch),
   )
 }
+
+const isAtStart = ({ pointer, pointerStart }: Drag) =>
+  pointer.x === pointerStart.x && pointer.y === pointerStart.y
+
+// False once the shape was deleted or the board was loaded again during the drag.
+const isHeld = ({ id, change }: Drag) =>
+  change !== null &&
+  !!useBoardStore.getState().unconfirmed[id]?.changes.includes(change)
 
 // A box smaller than this in both directions is a click, not a selection box.
 const MIN_BOX = 3
@@ -34,7 +41,6 @@ const MIN_BOX = 3
 export function createSelectTool() {
   let drag: Drag | null = null
   let box: { start: Point; end: Point } | null = null
-  let resize: Resize | null = null
 
   function boxRect(): Rect | null {
     if (!box) return null
@@ -46,8 +52,30 @@ export function createSelectTool() {
     }
   }
 
+  // Drops what is going on. A dragged shape goes back to where it would be without the
+  // drag, including what other people did to it meanwhile.
+  function cancel() {
+    if (drag?.change) {
+      useBoardStore.getState().settleChange(drag.id, drag.change, false)
+    }
+    drag = null
+    box = null
+  }
+
+  function startDrag(id: string, handle: HandleId | null, point: Point) {
+    drag = {
+      id,
+      handle,
+      pointerStart: point,
+      pointer: point,
+      change: null,
+      start: {},
+    }
+  }
+
   return {
     pointerDown(point: Point) {
+      cancel() // a drag whose release never came
       const { objects, order } = useBoardStore.getState()
       const tools = useToolStore.getState()
 
@@ -58,10 +86,7 @@ export function createSelectTool() {
           : undefined
       const grabbed = only && hitHandle(handlesOf(only), point)
       if (only && grabbed) {
-        resize = { original: only, handle: grabbed.id, patch: null }
-        drag = null
-        box = null
-        tools.setDragging(only.id)
+        startDrag(only.id, grabbed.id, point)
         return
       }
 
@@ -70,64 +95,48 @@ export function createSelectTool() {
         point,
       )
       tools.select(shape ? [shape.id] : [])
-      tools.setDragging(shape?.id ?? null)
-      drag = shape
-        ? {
-            id: shape.id,
-            pointerStart: point,
-            shapeStart: { x: shape.x, y: shape.y },
-          }
-        : null
-      box = shape ? null : { start: point, end: point }
+      if (shape) startDrag(shape.id, null, point)
+      else box = { start: point, end: point }
     },
 
-    // Always measured from where the drag started, so small errors never build up.
+    // Always measured from where the drag started, so small errors never build up. Fields
+    // the drag does not change may be changed by someone else meanwhile, so those are read
+    // from the board each time.
     pointerMove(point: Point) {
-      if (resize) {
-        resize.patch = resizePatch(resize.original, resize.handle, point)
-        useBoardStore.getState().updateObject(resize.original.id, resize.patch)
-        return
-      }
       if (box) box.end = point
       if (!drag) return
-      useBoardStore.getState().updateObject(drag.id, {
-        x: drag.shapeStart.x + point.x - drag.pointerStart.x,
-        y: drag.shapeStart.y + point.y - drag.pointerStart.y,
-      })
+      drag.pointer = point
+      if (!drag.change && isAtStart(drag)) return
+      const board = useBoardStore.getState()
+      const shape = board.objects[drag.id]
+      if (!shape || (drag.change && !isHeld(drag))) {
+        drag = null
+        return
+      }
+
+      const original: DrawingObject = { ...shape, ...drag.start }
+      const patch = drag.handle
+        ? resizePatch(original, drag.handle, point)
+        : {
+            x: original.x + point.x - drag.pointerStart.x,
+            y: original.y + point.y - drag.pointerStart.y,
+          }
+      if (!drag.change) {
+        drag.change = patch
+        drag.start = fieldsOf(shape, patch)
+        board.holdChange(drag.id, patch, drag.start)
+      }
+      board.updateObject(drag.id, patch)
     },
 
     // The selection box being dragged, for the canvas to draw.
     selectionBox: boxRect,
 
-    // Puts the shape back where the drag started, e.g. for Escape.
-    cancel() {
-      if (resize?.patch) {
-        useBoardStore
-          .getState()
-          .updateObject(
-            resize.original.id,
-            previousOf(resize.original, resize.patch),
-          )
-      }
-      resize = null
-      if (drag) {
-        useBoardStore.getState().updateObject(drag.id, drag.shapeStart)
-      }
-      drag = null
-      box = null
-      useToolStore.getState().setDragging(null)
-    },
+    // Puts the shape back, e.g. for Escape.
+    cancel,
 
     // Returns the change to send to the server, or undefined if the shape did not move.
     pointerUp(): ObjectChange | undefined {
-      if (resize) {
-        const { original, patch } = resize
-        resize = null
-        useToolStore.getState().setDragging(null)
-        return patch
-          ? { id: original.id, patch, previous: previousOf(original, patch) }
-          : undefined
-      }
       const finishedBox = boxRect()
       box = null
       if (finishedBox) {
@@ -145,21 +154,17 @@ export function createSelectTool() {
       }
 
       const finished = drag
-      drag = null
-      useToolStore.getState().setDragging(null)
-      if (!finished) return undefined
-      const shape = useBoardStore.getState().objects[finished.id]
-      if (
-        !shape ||
-        (shape.x === finished.shapeStart.x && shape.y === finished.shapeStart.y)
-      ) {
+      const board = useBoardStore.getState()
+      if (!finished?.change || !isHeld(finished) || isAtStart(finished)) {
+        cancel()
         return undefined
       }
-      return {
-        id: finished.id,
-        patch: { x: shape.x, y: shape.y },
-        previous: finished.shapeStart,
-      }
+      const { id, change } = finished
+      const patch = fieldsOf(board.objects[id], change)
+      cancel() // shows the values without the drag: the ones to go back to if refused
+      const previous = fieldsOf(useBoardStore.getState().objects[id], change)
+      board.updateObject(id, patch)
+      return { id, patch, previous }
     },
   }
 }

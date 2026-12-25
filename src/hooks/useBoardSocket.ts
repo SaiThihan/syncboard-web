@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect } from 'react'
 import { socket } from '@/lib/socket'
 import { useBoardStore } from '@/stores/boardStore'
 import { usePresenceStore } from '@/stores/presenceStore'
@@ -30,9 +30,6 @@ export function useBoardSocket(
   onNotice: (message: string) => void,
   onBoardGone: () => void,
 ) {
-  // Shapes whose own update is waiting for the server's reply, with how many.
-  const inFlight = useRef(new Map<string, number>())
-
   useEffect(() => {
     let leftPage = false
     useSessionStore.getState().setStatus('connecting')
@@ -56,9 +53,6 @@ export function useBoardSocket(
         tools.select(tools.selectedIds.filter((id) => present.has(id)))
         usePresenceStore.getState().setUsers(board.users)
         useSessionStore.getState().setJoined(boardId, me)
-        // A reply that was on its way when the connection dropped will never come, and
-        // the snapshot already shows the server's answer, so stop waiting for it.
-        inFlight.current.clear()
       })
     }
     const onDisconnect = () =>
@@ -72,13 +66,7 @@ export function useBoardSocket(
       id,
       patch,
       version,
-    }) => {
-      // Our own change wins while we hold the shape or wait for the server to confirm
-      // it, because ours will be the last write.
-      if (useToolStore.getState().draggingId === id) return
-      if (inFlight.current.has(id)) return
-      useBoardStore.getState().applyUpdate(id, patch, version)
-    }
+    }) => useBoardStore.getState().applyUpdate(id, patch, version)
     const onDeleted: ServerToClientEvents['object:deleted'] = ({ id }) => {
       useBoardStore.getState().deleteObject(id)
       const tools = useToolStore.getState()
@@ -115,7 +103,6 @@ export function useBoardSocket(
     socket.on('connect_error', onConnectError)
     socket.connect()
 
-    const waiting = inFlight.current
     return () => {
       leftPage = true
       socket.off('connect', join)
@@ -128,7 +115,6 @@ export function useBoardSocket(
       socket.off('disconnect', onDisconnect)
       socket.off('connect_error', onConnectError)
       socket.disconnect()
-      waiting.clear()
       useBoardStore.getState().setObjects([])
       usePresenceStore.getState().setUsers([])
       useSessionStore.getState().reset()
@@ -152,20 +138,16 @@ export function useBoardSocket(
 
   const sendChanged = useCallback(
     ({ id, patch, previous }: ObjectChange) => {
-      const waiting = inFlight.current
-      waiting.set(id, (waiting.get(id) ?? 0) + 1)
+      useBoardStore.getState().holdChange(id, patch, previous)
       socket.emit('object:update', { id, patch }, (res) => {
-        const left = (waiting.get(id) ?? 1) - 1
-        if (left > 0) waiting.set(id, left)
-        else waiting.delete(id)
-
         const board = useBoardStore.getState()
         if (res.ok) {
+          board.settleChange(id, patch, true)
           board.applyUpdate(id, {}, res.data.version)
         } else if (res.error.code === 'OBJECT_NOT_FOUND') {
           board.deleteObject(id) // someone deleted it meanwhile
         } else {
-          board.updateObject(id, previous) // rollback
+          board.settleChange(id, patch, false) // rollback
           onNotice(noticeFor(res.error.code, 'change that shape'))
         }
       })

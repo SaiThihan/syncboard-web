@@ -207,20 +207,37 @@ export default function BoardCanvas({
     requestDraw()
   }, [textBox, requestDraw])
 
-  // Escape cancels what is being drawn or dragged. It cancels every tool, so it does not
-  // matter whether another Escape handler has already switched the tool.
+  // True from a press on the board until its release. A release that belongs to a press
+  // somewhere else, for example inside the text box, does nothing.
+  const pressed = useRef(false)
+
+  // Drops what is being drawn or dragged. It cancels every tool, so it does not matter
+  // whether the tool has already been switched.
+  const cancelTools = useCallback(() => {
+    pressed.current = false
+    selectTool.cancel()
+    for (const drawTool of Object.values(drawTools)) drawTool.cancel()
+    requestDraw()
+  }, [selectTool, drawTools, requestDraw])
+
+  // Switching tools cancels, so the new tool never gets the rest of the old one's drag.
+  useEffect(
+    () =>
+      useToolStore.subscribe((state, previous) => {
+        if (state.tool !== previous.tool) cancelTools()
+      }),
+    [cancelTools],
+  )
+
+  // Escape cancels too.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement) return
-      if (e.key === 'Escape') {
-        selectTool.cancel()
-        for (const tool of Object.values(drawTools)) tool.cancel()
-        requestDraw()
-      }
+      if (e.key === 'Escape') cancelTools()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectTool, drawTools, requestDraw])
+  }, [cancelTools])
 
   // clientX/clientY count from the window. The board's own top-left corner moves when the
   // board scrolls, so measuring from it gives board coordinates whatever the scroll is.
@@ -232,6 +249,7 @@ export default function BoardCanvas({
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.target instanceof HTMLInputElement) return // a click inside the text box
     if (!editable) return
+    pressed.current = true
     e.currentTarget.setPointerCapture(e.pointerId) // keep getting events outside the board
     const tool = useToolStore.getState().tool
     if (tool === 'text') return // the text box opens on release
@@ -258,11 +276,11 @@ export default function BoardCanvas({
     if (e.target instanceof HTMLInputElement) return
     if (!editable) {
       // The connection dropped while something was being drawn or dragged: drop it.
-      selectTool.cancel()
-      for (const drawTool of Object.values(drawTools)) drawTool.cancel()
-      requestDraw()
+      cancelTools()
       return
     }
+    if (!pressed.current) return
+    pressed.current = false
     const tool = useToolStore.getState().tool
     if (tool === 'text') {
       setTextBox({ point: toBoardPoint(e), text: '', fontSize: FONT_SIZE })
@@ -299,7 +317,7 @@ export default function BoardCanvas({
   function onTextDone(text: string | null) {
     if (editable && text !== null && textBox) {
       if (textBox.id) {
-        const change = commitTextEdit(textBox.id, text)
+        const change = commitTextEdit(textBox.id, text, textBox.text)
         if (change) onObjectChanged?.(change)
       } else {
         const shape = commitText(textBox.point, text)
@@ -325,11 +343,7 @@ export default function BoardCanvas({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => {
-          selectTool.cancel()
-          drawToolFor(drawTools)?.cancel()
-          requestDraw()
-        }}
+        onPointerCancel={cancelTools}
         className={`absolute inset-0 overflow-auto ${
           !editable
             ? 'cursor-not-allowed touch-pan-x touch-pan-y'

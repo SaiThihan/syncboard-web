@@ -6,6 +6,7 @@ import {
   drawRectangle,
   expect,
   ink,
+  joinBoard,
   test,
 } from './helpers'
 
@@ -143,5 +144,90 @@ test.describe('one person on a board', () => {
     await expect
       .poll(() => ink(ana, { x: 60, y: 70, width: 380, height: 150 }))
       .toBe(0)
+  })
+
+  test('switching tools while dragging a shape puts it back, and later changes still arrive', async ({
+    person,
+  }) => {
+    const ana = await person('Ana Park')
+    const boardId = await createBoard(ana)
+    await drawRectangle(ana, FROM, TO)
+    const ben = await person('Ben Cole')
+    await joinBoard(ben, boardId)
+    await expect.poll(() => ink(ben, WHOLE)).toBeGreaterThan(0)
+    await chooseTool(ana, 'Select')
+
+    await ana.mouse.move(200, 150)
+    await ana.mouse.down()
+    await ana.mouse.move(500, 350, { steps: 5 })
+    await expect.poll(() => ink(ana, around(FROM))).toBe(0)
+    await ana.keyboard.press('r')
+    await ana.mouse.up()
+
+    await expect.poll(() => ink(ana, around(FROM))).toBeGreaterThan(0)
+    expect(await ink(ana, around({ x: 400, y: 300 }))).toBe(0)
+
+    await chooseTool(ben, 'Select')
+    await drag(ben, { x: 200, y: 150 }, { x: 200, y: 450 }) // 300 down
+    await expect
+      .poll(() => ink(ana, around({ x: 100, y: 400 })))
+      .toBeGreaterThan(0)
+    await expect.poll(() => ink(ana, around(FROM))).toBe(0)
+  })
+
+  test('switching tools while drawing drops the drawing', async ({
+    person,
+  }) => {
+    const ana = await person('Ana Park')
+    await createBoard(ana)
+    await chooseTool(ana, 'Rectangle')
+
+    await ana.mouse.move(FROM.x, FROM.y)
+    await ana.mouse.down()
+    await ana.mouse.move(TO.x, TO.y, { steps: 5 })
+    await expect.poll(() => ink(ana, WHOLE)).toBeGreaterThan(0)
+    await ana.keyboard.press('v')
+    await ana.mouse.up()
+    await chooseTool(ana, 'Rectangle') // a leftover would show again with its own tool
+
+    await expect.poll(() => ink(ana, WHOLE)).toBe(0)
+  })
+
+  test('switching to Text while the mouse is down does not open a text box', async ({
+    person,
+  }) => {
+    const ana = await person('Ana Park')
+    await createBoard(ana)
+    await chooseTool(ana, 'Select')
+
+    await ana.mouse.move(200, 200)
+    await ana.mouse.down()
+    await ana.keyboard.press('t')
+    await ana.mouse.up()
+
+    await expect(
+      ana.getByRole('button', { name: 'Text', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect(ana.getByRole('textbox', { name: 'Text' })).toHaveCount(0)
+  })
+
+  test('selecting typed words with the mouse and letting go outside the text box keeps them', async ({
+    person,
+  }) => {
+    const ana = await person('Ana Park')
+    await createBoard(ana)
+    await chooseTool(ana, 'Text')
+    await ana.mouse.click(200, 300)
+    const textBox = ana.getByRole('textbox', { name: 'Text' })
+    await textBox.fill('Hello')
+
+    await drag(ana, { x: 250, y: 312 }, { x: 150, y: 400 })
+
+    await expect(textBox).toHaveValue('Hello')
+
+    await ana.mouse.click(600, 500) // clicking away still puts the text on the board
+    await expect
+      .poll(() => ink(ana, { x: 200, y: 300, width: 60, height: 24 }))
+      .toBeGreaterThan(0)
   })
 })

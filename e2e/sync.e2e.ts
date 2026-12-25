@@ -114,6 +114,88 @@ test.describe('two people on one board', () => {
     }
   })
 
+  test('new words show for someone who is dragging that text', async ({
+    person,
+  }) => {
+    const { ana, ben } = await twoPeople(person)
+    await chooseTool(ana, 'Text')
+    await ana.mouse.click(100, 100)
+    await ana.getByRole('textbox').fill('Hi')
+    await ana.keyboard.press('Enter')
+    await expect.poll(() => ink(ben, WHOLE)).toBeGreaterThan(0)
+    await chooseTool(ana, 'Select')
+    await chooseTool(ben, 'Select')
+
+    // Ana holds the text, 300 pixels lower, while Ben changes its words.
+    await ana.mouse.move(110, 110)
+    await ana.mouse.down()
+    await ana.mouse.move(110, 410, { steps: 5 })
+    await ben.mouse.dblclick(110, 110)
+    await ben.getByRole('textbox').fill('Many more words than before')
+    await ben.keyboard.press('Enter')
+
+    // Where only the new, longer words reach.
+    const longer = { x: 250, y: 395, width: 100, height: 40 }
+    await expect.poll(() => ink(ana, longer)).toBeGreaterThan(0)
+    await ana.mouse.up()
+    await expect.poll(() => ink(ben, longer)).toBeGreaterThan(0)
+    expect(await ink(ana, longer)).toBeGreaterThan(0)
+  })
+
+  test('a shape moved by one person moves for someone who only presses on it', async ({
+    person,
+  }) => {
+    const { ana, ben } = await twoPeople(person)
+    await drawRectangle(ana, FROM, TO)
+    await expect.poll(() => ink(ben, WHOLE)).toBeGreaterThan(0)
+    await chooseTool(ana, 'Select')
+    await chooseTool(ben, 'Select')
+
+    await ana.mouse.move(200, 150)
+    await ana.mouse.down()
+    await drag(ben, { x: 200, y: 150 }, { x: 500, y: 350 })
+    await expect
+      .poll(() => ink(ana, around({ x: 400, y: 300 })))
+      .toBeGreaterThan(0)
+    await ana.mouse.up()
+
+    // Drawing something else proves Ana's page is past the release.
+    await drawRectangle(ana, { x: 100, y: 400 }, { x: 200, y: 450 })
+    await expect
+      .poll(() => ink(ben, around({ x: 100, y: 400 })))
+      .toBeGreaterThan(0)
+    for (const page of [ana, ben]) {
+      expect(await ink(page, around(FROM))).toBe(0)
+      expect(await ink(page, around({ x: 400, y: 300 }))).toBeGreaterThan(0)
+    }
+  })
+
+  test('one person can move a shape while the other resizes it', async ({
+    person,
+  }) => {
+    const { ana, ben } = await twoPeople(person)
+    await drawRectangle(ana, FROM, TO)
+    await expect.poll(() => ink(ben, WHOLE)).toBeGreaterThan(0)
+    await chooseTool(ana, 'Select')
+    await chooseTool(ben, 'Select')
+    await ben.mouse.click(200, 150)
+
+    // Ana holds the shape 200 pixels lower while Ben makes it 100 wider and 60 higher.
+    await ana.mouse.move(200, 150)
+    await ana.mouse.down()
+    await ana.mouse.move(200, 350, { steps: 5 })
+    await drag(ben, TO, { x: 400, y: 260 })
+    const newCorner = around({ x: 400, y: 460 })
+    await expect.poll(() => ink(ana, newCorner)).toBeGreaterThan(0)
+    await ana.mouse.up()
+
+    await expect.poll(() => ink(ben, newCorner)).toBeGreaterThan(0)
+    for (const page of [ana, ben]) {
+      expect(await ink(page, newCorner)).toBeGreaterThan(0)
+      expect(await ink(page, around(FROM))).toBe(0)
+    }
+  })
+
   test("one person's mouse shows up as a name label for the other", async ({
     person,
   }) => {

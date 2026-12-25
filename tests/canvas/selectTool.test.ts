@@ -27,22 +27,20 @@ describe('select tool', () => {
     })
   })
 
-  it('selects the shape under the press and marks it as dragged', () => {
+  it('selects the shape under the press', () => {
     const tool = createSelectTool()
 
     tool.pointerDown({ x: 150, y: 90 })
 
     expect(tools().selectedIds).toEqual(['r1'])
-    expect(tools().draggingId).toBe('r1')
   })
 
-  it('selects nothing and drags nothing when the press is on empty space', () => {
+  it('selects nothing when the press is on empty space', () => {
     const tool = createSelectTool()
 
     tool.pointerDown({ x: 5, y: 5 })
 
     expect(tools().selectedIds).toEqual([])
-    expect(tools().draggingId).toBeNull()
   })
 
   it('moves the shape with the pointer and returns the final change on release', () => {
@@ -58,7 +56,6 @@ describe('select tool', () => {
       patch: { x: 130, y: 70 },
       previous: { x: 100, y: 50 },
     })
-    expect(tools().draggingId).toBeNull()
   })
 
   it('returns nothing for a click that does not move the shape', () => {
@@ -66,7 +63,6 @@ describe('select tool', () => {
     tool.pointerDown({ x: 150, y: 90 })
 
     expect(tool.pointerUp()).toBeUndefined()
-    expect(tools().draggingId).toBeNull()
   })
 
   it('cancel puts the shape back and stops the drag', () => {
@@ -77,8 +73,142 @@ describe('select tool', () => {
     tool.cancel()
 
     expect(board().objects.r1).toMatchObject({ x: 100, y: 50 })
-    expect(tools().draggingId).toBeNull()
     expect(tool.pointerUp()).toBeUndefined()
+  })
+
+  describe('when someone else changes the shape meanwhile', () => {
+    const addArrow = () =>
+      board().addObject({
+        id: 'a1',
+        type: 'arrow',
+        authorId: 'u1',
+        version: 1,
+        x: 500,
+        y: 500,
+        dx: 100,
+        dy: 0,
+        stroke: '#000000',
+        strokeWidth: 2,
+      })
+
+    it('a press without moving takes their move and sends nothing', () => {
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 150, y: 90 })
+
+      board().applyUpdate('r1', { x: 700, y: 600 }, 2)
+
+      expect(tool.pointerUp()).toBeUndefined()
+      expect(board().objects.r1).toMatchObject({ x: 700, y: 600, version: 2 })
+    })
+
+    it('a move keeps our place and shows their other changes at once', () => {
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 150, y: 90 })
+      tool.pointerMove({ x: 160, y: 90 })
+
+      board().applyUpdate('r1', { x: 0, y: 0, width: 500, height: 300 }, 2)
+
+      expect(board().objects.r1).toMatchObject({
+        x: 110,
+        y: 50,
+        width: 500,
+        height: 300,
+        version: 2,
+      })
+      tool.pointerMove({ x: 170, y: 95 })
+      expect(tool.pointerUp()).toEqual({
+        id: 'r1',
+        patch: { x: 120, y: 55 },
+        previous: { x: 0, y: 0 },
+      })
+    })
+
+    it('cancel shows their place, not the one from before the drag', () => {
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 150, y: 90 })
+      tool.pointerMove({ x: 400, y: 300 })
+      board().applyUpdate('r1', { x: 700, y: 600 }, 2)
+
+      tool.cancel()
+
+      expect(board().objects.r1).toMatchObject({ x: 700, y: 600 })
+    })
+
+    it('dragging out and back to the start sends nothing and shows their place', () => {
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 150, y: 90 })
+      tool.pointerMove({ x: 400, y: 300 })
+      board().applyUpdate('r1', { x: 700, y: 600 }, 2)
+      tool.pointerMove({ x: 150, y: 90 })
+
+      expect(tool.pointerUp()).toBeUndefined()
+      expect(board().objects.r1).toMatchObject({ x: 700, y: 600 })
+    })
+
+    it('a resize keeps our box and remembers theirs', () => {
+      const tool = createSelectTool()
+      tools().select(['r1'])
+      tool.pointerDown({ x: 300, y: 130 })
+      tool.pointerMove({ x: 400, y: 200 })
+      board().applyUpdate('r1', { x: 700, y: 600 }, 2)
+      tool.pointerMove({ x: 410, y: 210 })
+
+      expect(tool.pointerUp()).toEqual({
+        id: 'r1',
+        patch: { x: 100, y: 50, width: 310, height: 160 },
+        previous: { x: 700, y: 600, width: 200, height: 80 },
+      })
+      expect(board().objects.r1).toMatchObject({ x: 100, y: 50, width: 310 })
+    })
+
+    it('an arrow moved by them still ends at the pointer when we drag its end', () => {
+      addArrow()
+      tools().select(['a1'])
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 600, y: 500 })
+      tool.pointerMove({ x: 650, y: 500 })
+      board().applyUpdate('a1', { x: 400, y: 450 }, 2)
+      tool.pointerMove({ x: 660, y: 510 })
+
+      expect(tool.pointerUp()?.patch).toEqual({ dx: 260, dy: 60 })
+      expect(board().objects.a1).toMatchObject({ x: 400, y: 450 })
+    })
+
+    it('a deleted shape ends the drag', () => {
+      const tool = createSelectTool()
+      tools().select(['r1'])
+      tool.pointerDown({ x: 300, y: 130 })
+      tool.pointerMove({ x: 400, y: 200 })
+
+      board().deleteObject('r1')
+      tool.pointerMove({ x: 410, y: 210 })
+
+      expect(tool.pointerUp()).toBeUndefined()
+      expect(board().objects).toEqual({})
+    })
+
+    it('loading the board again ends the drag and keeps the loaded values', () => {
+      const tool = createSelectTool()
+      tool.pointerDown({ x: 150, y: 90 })
+      tool.pointerMove({ x: 400, y: 300 })
+
+      board().setObjects([{ ...board().objects.r1, x: 700, y: 600 }])
+      tool.pointerMove({ x: 410, y: 310 })
+
+      expect(tool.pointerUp()).toBeUndefined()
+      expect(board().objects.r1).toMatchObject({ x: 700, y: 600 })
+    })
+  })
+
+  it('a new press drops a drag that never got its release', () => {
+    const tool = createSelectTool()
+    tool.pointerDown({ x: 150, y: 90 })
+    tool.pointerMove({ x: 400, y: 300 })
+
+    tool.pointerDown({ x: 5, y: 5 })
+
+    expect(board().objects.r1).toMatchObject({ x: 100, y: 50 })
+    expect(board().unconfirmed).toEqual({})
   })
 
   describe('selection box', () => {
@@ -189,7 +319,6 @@ describe('select tool', () => {
         previous: { x: 100, y: 50, width: 200, height: 80 },
       })
       expect(tools().selectedIds).toEqual(['r1'])
-      expect(tools().draggingId).toBeNull()
     })
 
     it('does not move the shape while a handle is dragged', () => {
@@ -220,7 +349,6 @@ describe('select tool', () => {
       tool.cancel()
 
       expect(board().objects.r1).toMatchObject({ width: 200, height: 80 })
-      expect(tools().draggingId).toBeNull()
       expect(tool.pointerUp()).toBeUndefined()
     })
 

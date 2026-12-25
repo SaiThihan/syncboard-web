@@ -35,7 +35,7 @@ describe('commitTextEdit', () => {
   })
 
   it('changes the words and returns what to send, with the old words for a rollback', () => {
-    const change = commitTextEdit('t1', '  Hello world ')
+    const change = commitTextEdit('t1', '  Hello world ', 'Hello')
 
     expect(board().objects.t1).toMatchObject({ text: 'Hello world', x: 200 })
     expect(change).toEqual({
@@ -46,24 +46,46 @@ describe('commitTextEdit', () => {
   })
 
   it('does nothing when the words are the same', () => {
-    expect(commitTextEdit('t1', 'Hello')).toBeUndefined()
-    expect(commitTextEdit('t1', '  Hello  ')).toBeUndefined()
+    expect(commitTextEdit('t1', 'Hello', 'Hello')).toBeUndefined()
+    expect(commitTextEdit('t1', '  Hello  ', 'Hello')).toBeUndefined()
+  })
+
+  it('sends nothing when nothing was typed, even if someone else changed the words', () => {
+    board().updateObject('t1', { text: 'Bonjour' })
+
+    expect(commitTextEdit('t1', 'Hello', 'Hello')).toBeUndefined()
+    expect(board().objects.t1).toMatchObject({ text: 'Bonjour' })
+  })
+
+  it('keeps what was typed when someone else changed the words, and rolls back to theirs', () => {
+    board().updateObject('t1', { text: 'Bonjour' })
+
+    expect(commitTextEdit('t1', 'Hello you', 'Hello')).toEqual({
+      id: 't1',
+      patch: { text: 'Hello you' },
+      previous: { text: 'Bonjour' },
+    })
+    expect(board().objects.t1).toMatchObject({ text: 'Hello you' })
   })
 
   it('does nothing for empty text, so the old words stay', () => {
-    expect(commitTextEdit('t1', '   ')).toBeUndefined()
+    expect(commitTextEdit('t1', '   ', 'Hello')).toBeUndefined()
     expect(board().objects.t1).toMatchObject({ text: 'Hello' })
   })
 
   it('cuts text that is too long for the server', () => {
-    const change = commitTextEdit('t1', 'a'.repeat(TEXT_MAX_LENGTH + 500))
+    const change = commitTextEdit(
+      't1',
+      'a'.repeat(TEXT_MAX_LENGTH + 500),
+      'Hello',
+    )
 
     expect(change?.patch).toEqual({ text: 'a'.repeat(TEXT_MAX_LENGTH) })
   })
 
   it('ignores a shape that is not text, and an id that is not on the board', () => {
-    expect(commitTextEdit('r1', 'x')).toBeUndefined()
-    expect(commitTextEdit('nope', 'x')).toBeUndefined()
+    expect(commitTextEdit('r1', 'x', 'Hello')).toBeUndefined()
+    expect(commitTextEdit('nope', 'x', 'Hello')).toBeUndefined()
     expect(board().objects.r1).not.toHaveProperty('text')
   })
 })
