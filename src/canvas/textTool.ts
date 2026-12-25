@@ -34,15 +34,19 @@ export function commitText(point: Point, text: string): NewText | undefined {
 
 // Changes the words of a text shape that is already on the board. Returns the change to
 // send to the server, or undefined when there is nothing to send (empty or the same).
+// `opened` is the text the box opened with: closing it without typing must not undo a
+// change someone else made in the meantime.
 export function commitTextEdit(
   id: string,
   text: string,
+  opened: string,
 ): ObjectChange | undefined {
   const board = useBoardStore.getState()
   const shape = board.objects[id]
   const trimmed = text.trim().slice(0, TEXT_MAX_LENGTH)
   if (!shape || shape.type !== 'text') return undefined
-  if (trimmed === '' || trimmed === shape.text) return undefined
+  if (trimmed === '' || trimmed === opened.trim()) return undefined
+  if (trimmed === shape.text) return undefined
 
   board.updateObject(id, { text: trimmed })
   return { id, patch: { text: trimmed }, previous: { text: shape.text } }
