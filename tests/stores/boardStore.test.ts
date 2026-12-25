@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { DrawingObject } from '@/types'
+import type { DrawingObject, ObjectPatch } from '@/types'
 import { useBoardStore } from '@/stores/boardStore'
 
 const initial = useBoardStore.getState()
@@ -108,6 +108,91 @@ describe('boardStore', () => {
 
       expect(Object.keys(state().objects)).toEqual(['r1', 'r2'])
       expect(state().order).toEqual(['r1', 'r2'])
+    })
+  })
+
+  describe('holdChange and settleChange', () => {
+    // What sending an update does: show it, and hold it until the server answers.
+    const send = (change: ObjectPatch, previous: ObjectPatch) => {
+      state().holdChange('r1', change, previous)
+      state().updateObject('r1', change)
+      return change
+    }
+
+    beforeEach(() => state().addObject(rect('r1')))
+
+    it('keeps our fields on screen and applies the others with the version', () => {
+      send({ x: 50 }, { x: 0 })
+
+      state().applyUpdate('r1', { x: 300, width: 99 }, 2)
+
+      expect(state().objects.r1).toMatchObject({ x: 50, width: 99, version: 2 })
+    })
+
+    it('an accepted change stays, and later updates apply again', () => {
+      const change = send({ x: 50 }, { x: 0 })
+      state().applyUpdate('r1', { x: 300 }, 2)
+
+      state().settleChange('r1', change, true)
+      expect(state().objects.r1.x).toBe(50)
+      expect(state().unconfirmed).toEqual({})
+
+      state().applyUpdate('r1', { x: 400 }, 4)
+      expect(state().objects.r1.x).toBe(400)
+    })
+
+    it('a refused change goes back to the newest value of the server', () => {
+      const change = send({ x: 50, y: 60 }, { x: 0, y: 0 })
+      state().applyUpdate('r1', { x: 300 }, 2)
+
+      state().settleChange('r1', change, false)
+
+      expect(state().objects.r1).toMatchObject({ x: 300, y: 0 })
+      expect(state().unconfirmed).toEqual({})
+    })
+
+    it('a field stays ours until the last change with it is answered', () => {
+      const first = send({ x: 50 }, { x: 0 })
+      const second = send({ x: 70 }, { x: 50 })
+
+      state().settleChange('r1', first, true)
+      state().applyUpdate('r1', { x: 300 }, 3)
+      expect(state().objects.r1.x).toBe(70)
+
+      state().settleChange('r1', second, false)
+      expect(state().objects.r1.x).toBe(300)
+    })
+
+    it('two refused changes go back to the value before both', () => {
+      const first = send({ x: 50 }, { x: 0 })
+      const second = send({ x: 70 }, { x: 50 })
+
+      state().settleChange('r1', first, false)
+      expect(state().objects.r1.x).toBe(70)
+      state().settleChange('r1', second, false)
+
+      expect(state().objects.r1.x).toBe(0)
+    })
+
+    it('a cancelled change goes back to our earlier one that is still waiting', () => {
+      send({ x: 50 }, { x: 0 })
+      const drag = send({ x: 70 }, { x: 50 })
+      state().applyUpdate('r1', { x: 300 }, 2)
+
+      state().settleChange('r1', drag, false)
+
+      expect(state().objects.r1.x).toBe(50)
+    })
+
+    it('deleting the shape or loading the board forgets our changes', () => {
+      const change = send({ x: 50 }, { x: 0 })
+      state().setObjects([rect('r1', 8)])
+      state().settleChange('r1', change, false) // too late, changes nothing
+      expect(state().objects.r1.x).toBe(8)
+
+      send({ x: 50 }, { x: 8 })
+      state().deleteObject('r1')
+      expect(state().unconfirmed).toEqual({})
     })
   })
 
